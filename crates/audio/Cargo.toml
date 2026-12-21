@@ -7,6 +7,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+realtime = ["cpal/realtime"]
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28.0"
+
 [dependencies]
 metrognome-core = { path = "../core" }
 cpal = "0.18.2"

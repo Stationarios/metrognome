@@ -1,6 +1,6 @@
 # Metrognome audio engine
 
-**M0 status** Windows CLI prototype. Offline verification passed. Live playback remains untested. See the [CLI guide](../../README.md) and [test report](../testing/m0-offline.md) for the current build.
+**M0 status** Windows CLI prototype. Offline verification passed. Live playback remains untested. See the [CLI guide](../../README.md) and [M0.3.1 report](../testing/m0-3-1.md) for the current build.
 
 ## 1. Listening scenarios and requirements
 
@@ -45,11 +45,12 @@ Use the endpoint's shared format and convert internal f32 samples on output. Def
 
 ### Current CLI behavior and limitations
 
-- With no device ID, CPAL uses the Windows default endpoint (eConsole). A supplied ID selects a specific endpoint without application fallback. Windows may reroute default audio before invalidation reaches the application. Pinning an endpoint cannot prevent rerouting within the same device.
-- The CLI checks identity and format before starting. CPAL can cache an audio client, so the second query on the same handle may not reflect a change made during confirmation. A fresh enumeration at start remains a follow-up.
+- Both modes open a specific active endpoint. Omit the ID to select the Windows console render default at confirmation time. A change to that default interrupts the run. Explicit ID selection ignores unrelated changes to the system default. Neither mode automatically migrates to another output. See [ADR-003](../decisions/003-endpoint-binding.md).
+- The prompt retains a snapshot. After confirmation the control thread registers Windows endpoint notifications, enumerates active outputs again and checks the selected ID, rate, channel count and sample format using a fresh CPAL handle. The stream cannot start if monitoring or verification fails.
 - A terminal device error or stalled callback interrupts playback. The initial watchdog allows 3 seconds, then 750 ms between callbacks. Validate these thresholds and timestamp behavior after sleep on real drivers.
 - The CLI reports the last submitted bar and beat where available. It exits without auto-reconnecting. Recheck the device and pass `--from-bar` to restart at a downbeat. Only the first pass is shortened.
-- Verify whole-buffer silence if a fault arrives during a multi-block callback. A zero xrun counter cannot establish glitch-free WASAPI output. This build does not enable CPAL's realtime feature. A false denial flag does not confirm elevated priority.
+- A terminal fault observed before the final callback check silences the entire current buffer and suppresses its progress update. Frames already submitted cannot be recalled. Stopping during pre-roll bypasses the hardware drain estimate. Reversed timestamps and prolonged gaps have separate diagnostics.
+- WASAPI output underruns are unavailable in CPAL 0.18.2. Priority elevation is an opt-in build feature. The CLI reports the request state without inferring success. A 27-bit wrapping pass token in the atomic progress snapshot distinguishes successive one-beat loops.
 
 ### Desktop target
 
@@ -82,7 +83,7 @@ Only the user performs audible tests. For H4, first ensure that accidental speak
 | H1 | Run both reference songs on built-in speakers, FM3 headphones and a second USB interface. Play guitar through the FM3 at the same time. | Destination, first click, accents, loops, gaps and unchanged guitar monitoring. |
 | H2 | Start the browser or player before the metronome and repeat in reverse order. Include a system sound. | Both sources remain audible without volume or route changes. |
 | H3 | Try both startup orders with a standalone amp simulator. | Record driver mode, monitoring continuity and reproducible conflicts. |
-| H4 | Pin the FM3, unplug and reconnect it. Separately check device changes, sleep/wake and default endpoint changes. | No unintended speakers or automatic restart. Progress freezes and only one stream runs after retry. |
+| H4 | Switch defaults during confirmation and playback, both with and without an explicit ID. Try loss, replug, sleep/wake and format changes separately. | Implicit selection stops on a default change. An unrelated default change leaves explicit selection alone. Loss of the selected endpoint stops either mode. Verify no speaker leakage or automatic restart. |
 | H5 | Let Studio One or Guitar Pro occupy and release the device. | No takeover or crash. Retry after release. |
 | H6 | Play through Bluetooth, disconnect and reconnect. | Distinguish startup latency from beat jitter. Verify routing. |
 
@@ -90,7 +91,7 @@ Record build ID, Windows version, device and driver versions, interface mode, sa
 
 ## 6. Verification plan
 
-Check the [offline report](../testing/m0-offline.md) before repeating experiments. Prioritize H1 and H2, then controlled H4, followed by H3, H5 and H6. Live editing is deferred. Prearranged meter and tempo changes must remain continuous.
+Check the [baseline](../testing/m0-offline.md) and [current results](../testing/m0-3-1.md) before repeating experiments. Prioritize H1 and H2, then controlled H4, followed by H3, H5 and H6. Live editing is deferred. Prearranged meter and tempo changes must remain continuous.
 
 | Experiment | Comparison |
 |---|---|

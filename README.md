@@ -25,19 +25,22 @@ Export a mono 16-bit PCM WAV to a new file. The command refuses to overwrite an 
 
 ## Listen manually
 
-**Windows may switch the default output to speakers.** Stop playback before unplugging headphones where accidental playback would disturb others. Even a pinned endpoint cannot prevent routing changes inside a device.
+**Stop playback before unplugging headphones where speaker output would disturb others.** Metrognome binds to one endpoint for each run. A driver or device can still change routing internally. Hardware behavior is unverified.
 
-When ready to listen, run one command below. Check the displayed output and your monitor routing. **Type play and press Enter** to open the stream. Any other input cancels. During playback, press Enter to stop.
+When ready to listen, run one command below. Check the displayed output and your monitor routing. **Type play and press Enter** to open the stream. Any other input cancels. During playback, press Enter to stop. Ctrl+C requests the same fade and stop when the terminal delivers it to the app.
 
 ```powershell
 & $metro play '4*7/4 + 8*4/4' --loop
 & $metro play '4*7/8 @140 [2+2+3] + 8*4/4' --repeat 2 --warmup-ms 20
 ```
 
-- The default is CPAL's Windows default output. To pin a device such as an FM3, append `--device 'FULL ENDPOINT ID'` using the complete `wasapi:` string from `devices`. The app does not fall back if the selected endpoint is unavailable.
+- With no ID, the CLI selects the current Windows default output and interrupts playback if notified that the default changed. To keep using an FM3 even when the default changes, append `--device 'FULL ENDPOINT ID'` using the complete `wasapi:` string from `devices`. Neither mode falls back to another device.
+- After confirmation, the CLI looks up the endpoint again and checks the sample rate, format and channel count. If verification fails, run `devices` and reselect. The filled and hollow dots alternate between passes, including one-beat loops.
 - For more than two channels, specify the monitor channel numbers explicitly, for example `--channels 1,2`. Numbering starts at 1. Verify the hardware routing first.
 - If a stream fails, the CLI exits and reports the last submitted bar when available. Check the device again and rerun with, for example, `--from-bar 5` to resume on the downbeat of bar 5. Submitted audio can be ahead of what you hear. There is no automatic reconnection.
 - If the first click sounds incomplete, compare `--warmup-ms 0`, 10, 20, 50 and 100. This adds silence only at startup. The default is 0. Cold starts, disconnects and rerouting still need hardware tests.
+
+WASAPI output reports `xruns N/A` because the backend does not count output underruns. The standard build leaves priority elevation disabled. See the [M0.3.1 verification notes](docs/testing/m0-3-1.md) for the optional realtime build and pending hardware checks.
 
 ## M0 syntax
 
@@ -45,7 +48,7 @@ Quote the whole pattern. Join sections with `+`. Each section takes the form `ba
 
 - `--repeat N` plays N passes in total. Only `play` accepts `--loop` for continuous playback. The starting bar affects only the first pass.
 - M0 accepts integer tempos from 1 to 600, meter components from 1 to 64, up to 4096 sections and one million bars per pass. Offline rates range from 8000 to 384000 Hz. Playback uses the device format.
-- Desktop UI, training plans, rests and tempo ramps are outside this prototype. See [test coverage](docs/testing/m0-offline.md) for hardware status.
+- Desktop UI, training plans, rests and tempo ramps are outside this prototype. See [test coverage](docs/testing/m0-3-1.md) for hardware status.
 
 ## Development
 

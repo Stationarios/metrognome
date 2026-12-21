@@ -1,4 +1,4 @@
-use crate::STALL;
+use crate::{Progress, STALL};
 use cpal::{ErrorKind, FromSample, OutputStreamTimestamp, Sample, StreamInstant};
 use metrognome_core::Renderer;
 use std::sync::{
@@ -57,6 +57,7 @@ const DEVICE: u8 = 1;
 const BUSY: u8 = 2;
 const STALLED: u8 = 3;
 const OTHER: u8 = 4;
+const CLOCK_REVERSED: u8 = 5;
 impl Shared {
     pub fn on_error(&self, kind: ErrorKind) {
         let fault = match kind {
@@ -76,6 +77,23 @@ impl Shared {
         };
         self.fail(fault);
     }
+    // Control thread only. WASAPI output in CPAL 0.18.2 does not emit Xrun.
+    pub fn diagnostics(&self) -> String {
+        let realtime = if self.realtime_denied.load(Relaxed) {
+            "denied"
+        } else if cfg!(feature = "realtime") {
+            "requested (unverified)"
+        } else {
+            "disabled"
+        };
+        let xruns = if cfg!(windows) {
+            "N/A (WASAPI output)".to_string()
+        } else {
+            self.xruns.load(Relaxed).to_string()
+        };
+        format!("xruns {xruns} · realtime {realtime}")
+    }
+
     pub fn stall(&self) {
         self.fail(STALLED);
     }
@@ -88,6 +106,7 @@ impl Shared {
             DEVICE => "设备已改变或音频流失效",
             BUSY => "输出设备被占用",
             STALLED => "音频回调停止推进",
+            CLOCK_REVERSED => "音频设备回调时间戳倒退",
             _ => "音频流异常",
         };
         Err(format!("{reason}。已中断，请检查设备后重新播放"))
@@ -101,6 +120,8 @@ pub(crate) struct Callback {
     last: Option<StreamInstant>,
     warmup: usize,
     fade: Option<usize>,
+    #[cfg(test)]
+    pub after_block: Option<fn(&Shared)>,
 }
 
 impl Callback {
@@ -113,6 +134,8 @@ impl Callback {
             last: None,
             warmup: warmup as usize,
             fade: None,
+            #[cfg(test)]
+            after_block: None,
         }
     }
 
@@ -128,14 +151,18 @@ impl Callback {
         {
             return;
         }
-        if let Some(last) = self.last
-            && ts
-                .callback
-                .checked_duration_since(last)
-                .is_none_or(|gap| gap >= STALL)
-        {
-            self.state.stall();
-            return;
+        if let Some(last) = self.last {
+            match ts.callback.checked_duration_since(last) {
+                None => {
+                    self.state.fail(CLOCK_REVERSED);
+                    return;
+                }
+                Some(gap) if gap >= STALL => {
+                    self.state.stall();
+                    return;
+                }
+                _ => {}
+            }
         }
         self.last = Some(ts.callback);
         let width = self.routing.width;
@@ -148,19 +175,21 @@ impl Callback {
         let rate = self.renderer.rate();
         let fade_len = (rate * 3 / 1000) as usize;
         if self.state.stop.load(Acquire) && self.fade.is_none() {
+            if self.renderer.position() == 0 {
+                // No audible data was queued. One is the minimum nonzero
+                // completion signal, independent of the device latency.
+                self.state.drain_ms.store(1, Release);
+                return;
+            }
             self.renderer.release();
-            self.fade = Some(if self.renderer.position() == 0 {
-                0
-            } else {
-                fade_len
-            });
+            self.fade = Some(fade_len);
         }
         let skip = self.warmup.min(frames);
         self.warmup -= skip;
         let mut mono = [0.0f32; 512];
         for block in output[skip * width..].chunks_mut(mono.len() * width) {
             if self.state.fault.load(Acquire) != 0 {
-                return;
+                break;
             }
             let n = (block.len() / width).min(self.fade.unwrap_or(usize::MAX));
             if n == 0 {
@@ -179,12 +208,19 @@ impl Callback {
                     frame[usize::from(channel) - 1] = value;
                 }
             }
+            #[cfg(test)]
+            if let Some(hook) = self.after_block {
+                hook(&self.state);
+            }
+        }
+        // A concurrent endpoint notification can arrive during any block,
+        // including the last. Never publish progress for discarded data.
+        if self.state.fault.load(Acquire) != 0 {
+            output.fill(T::EQUILIBRIUM);
+            return;
         }
         if let Some(t) = self.renderer.last_tick() {
-            self.state.tick.store(
-                (u64::from(t.bar) << 32) | (u64::from(t.beat) << 16) | u64::from(t.bpm),
-                Release,
-            );
+            self.state.tick.store(Progress::pack(t), Release);
         }
         if self.fade == Some(0) || self.renderer.finished() {
             let queued = ts

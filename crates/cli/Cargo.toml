@@ -7,8 +7,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+realtime = ["metrognome-audio/realtime"]
+
 [dependencies]
 metrognome-core = { path = "../core" }
 metrognome-audio = { path = "../audio" }
 hound = "3.5"
+ctrlc = "3.5"
 clap = { version = "4.5", features = ["derive"] }

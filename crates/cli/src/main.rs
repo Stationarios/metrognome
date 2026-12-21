@@ -126,7 +126,7 @@ fn export(clock: Clock, path: PathBuf) -> Result<(), String> {
     while !renderer.finished() {
         let n = renderer.render(&mut block);
         for &s in &block[..n] {
-            wav.write_sample((s * 32767.0).round() as i16)
+            wav.write_sample((s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -168,10 +168,18 @@ fn play(
         Repeat::Times(music.repeat)
     };
     let mut handle = output.start(&score, repeat, music.from_bar, warmup)?;
-    let (tx, rx) = mpsc::channel();
+    // The CLI runs a single playback per process. Both controls request
+    // the same fade and drain on the control thread, never in the handler.
+    let (tx, rx) = mpsc::sync_channel(1);
+    let interrupt = tx.clone();
+    if let Err(err) = ctrlc::set_handler(move || {
+        let _ = interrupt.try_send(());
+    }) {
+        eprintln!("无法接管 Ctrl+C，请用回车正常停止：{err}");
+    }
     thread::spawn(move || {
         let _ = io::stdin().read_line(&mut String::new());
-        let _ = tx.send(());
+        let _ = tx.try_send(());
     });
     let mut last = None;
     let result = loop {
@@ -185,10 +193,16 @@ fn play(
         }
         let current = handle.progress();
         if current != last
-            && let Some((bar, beat, bpm)) = current
+            && let Some(metrognome_audio::Progress {
+                bar,
+                beat,
+                bpm,
+                loop_token,
+            }) = current
         {
             print!(
-                "\r小节 {bar:>7}/{}  ·  拍 {beat:>2}  ·  {bpm:>3} BPM    ",
+                "\r{} 小节 {bar:>7}/{}  ·  拍 {beat:>2}  ·  {bpm:>3} BPM    ",
+                if loop_token % 2 == 1 { "●" } else { "○" },
                 score.bars()
             );
             io::stdout().flush().map_err(|e| e.to_string())?;
@@ -198,7 +212,7 @@ fn play(
     };
     println!("\n{}", handle.diagnostics());
     if result.is_err()
-        && let Some((bar, beat, _)) = handle.progress()
+        && let Some(metrognome_audio::Progress { bar, beat, .. }) = handle.progress()
     {
         eprintln!(
             "最后提交到第 {bar} 小节第 {beat} 拍。请确认设备后用 --from-bar {bar} 从该小节重练。"

@@ -97,7 +97,7 @@ fn stop_during_pre_roll_is_silent() {
     cb.write(&mut buf, ts(0));
     assert!(buf.iter().all(|&s| s == 0));
     assert_eq!(cb.state.tick.load(Acquire), 0);
-    assert!(cb.state.drain_ms.load(Acquire) > 0);
+    assert_eq!(cb.state.drain_ms.load(Acquire), 1);
 }
 
 #[test]
@@ -134,6 +134,16 @@ fn transient_warnings_are_counted() {
 }
 
 #[test]
+fn reversed_timestamp_is_distinct_from_a_stall() {
+    let mut cb = callback(1, &[], 0);
+    cb.write(&mut [0f32; 32], ts(30));
+    let mut data = [1f32; 32];
+    cb.write(&mut data, ts(29));
+    assert_eq!(data, [0.; 32]);
+    assert!(cb.state.check().unwrap_err().contains("时间戳倒退"));
+}
+
+#[test]
 fn callback_gap_on_wake_blocks_first_buffer() {
     let mut cb = callback(1, &[], 0);
     cb.write(&mut [0f32; 16], ts(0));
@@ -141,6 +151,102 @@ fn callback_gap_on_wake_blocks_first_buffer() {
     cb.write(&mut buf, ts(2000));
     assert_eq!(buf, [0.; 16]);
     assert!(cb.state.check().is_err());
+}
+
+#[test]
+fn concurrent_fault_discards_the_entire_callback() {
+    for len in [512, 1024] {
+        let mut cb = callback(1, &[], 0);
+        let mut data = vec![0u16; len];
+        cb.after_block = Some(|state| state.on_error(ErrorKind::DeviceNotAvailable));
+        cb.write(&mut data, ts(0));
+        assert!(cb.state.check().is_err());
+        assert!(data.iter().all(|&v| v == 32768));
+        assert_eq!(cb.state.tick.load(Acquire), 0);
+    }
+}
+
+#[test]
+fn one_beat_loop_changes_the_display_snapshot() {
+    let score = Score::parse("1/4", 120).unwrap();
+    let c = Clock::new(&score, 48000, Repeat::Forever).unwrap();
+    let mut cb = Callback::new(
+        Renderer::new(c, Sound::Click),
+        Routing::new(1, &[]).unwrap(),
+        0,
+        Arc::default(),
+    );
+    for i in 1..=3 {
+        cb.write(&mut vec![0f32; 24000], ts(500 * (i - 1)));
+        let p = Progress::unpack(cb.state.tick.load(Acquire)).unwrap();
+        assert_eq!((p.bar, p.beat, p.bpm, p.loop_token), (1, 1, 120, i as u32));
+    }
+}
+
+#[test]
+fn snapshot_bounds_and_wrap_preserve_musical_coordinates() {
+    use metrognome_core::{Accent, Tick};
+    let t = Tick {
+        bar: 1_000_000,
+        beat: 64,
+        bpm: 600,
+        pass: 1 << 27,
+        section: 1,
+        frame: 0,
+        accent: Accent::Beat,
+    };
+    let p = Progress::unpack(Progress::pack(t)).unwrap();
+    assert_eq!(
+        (p.bar, p.beat, p.bpm, p.loop_token),
+        (t.bar, t.beat, t.bpm, 0)
+    );
+    assert_eq!(Progress::unpack(0), None);
+}
+
+#[test]
+fn recheck_requires_same_format() {
+    use cpal::SupportedBufferSize::Unknown;
+    let config = |ch, hz, format| SupportedStreamConfig::new(ch, hz, Unknown, format);
+    let expected = config(2, 48000, SampleFormat::F32);
+    assert!(check_format(expected, expected).is_ok());
+    for bad in [
+        config(4, 48000, SampleFormat::F32),
+        config(2, 44100, SampleFormat::F32),
+        config(2, 48000, SampleFormat::I16),
+    ] {
+        assert!(check_format(expected, bad).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn confirmation_never_follows_a_replacement_default() {
+    let mut route = Endpoint {
+        id: DeviceId::new(cpal::HostId::Wasapi, "headset"),
+        selected_by_default: true,
+    };
+    let replacement = DeviceId::new(cpal::HostId::Wasapi, "speakers");
+    assert!(route.check_default(Some(&route.id)).is_ok());
+    assert!(route.check_default(None).is_err());
+    assert!(route.check_default(Some(&replacement)).is_err());
+    route.selected_by_default = false;
+    assert!(route.check_default(Some(&replacement)).is_ok());
+}
+
+#[test]
+fn diagnostics_distinguish_unknown_from_zero() {
+    let state = Shared::default();
+    let msg = state.diagnostics();
+    if cfg!(windows) {
+        assert!(msg.contains("xruns N/A"));
+    }
+    assert!(msg.contains(if cfg!(feature = "realtime") {
+        "requested (unverified)"
+    } else {
+        "disabled"
+    }));
+    state.on_error(ErrorKind::RealtimeDenied);
+    assert!(state.diagnostics().contains("realtime denied"));
 }
 
 #[test]

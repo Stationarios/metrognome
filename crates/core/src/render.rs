@@ -72,7 +72,9 @@ impl Renderer {
     /// Returns the number of musical frames (excluding any padding).
     pub fn render(&mut self, output: &mut [f32]) -> usize {
         output.fill(0.0);
-        let end = (self.position + output.len() as u64)
+        let end = self
+            .position
+            .saturating_add(output.len() as u64)
             .min(self.clock.total_frames().unwrap_or(u64::MAX));
         let start = self.position;
         while self.position < end {
