@@ -7,20 +7,9 @@ pub enum Sound {
     Impulse,
 }
 
-fn tone(rate: u32, hz: f32, level: f32, sound: Sound) -> Vec<f32> {
-    if matches!(sound, Sound::Impulse) {
-        return vec![level];
-    }
-    // A 5 ms, smoothly windowed tick fits inside even 1/64 at 600 BPM
-    // (6.25 ms). No overlap, clipping or mid-tone truncation at M0 limits.
-    let len = (rate / 200) as usize;
-    (0..len)
-        .map(|i| {
-            let phase = std::f32::consts::TAU * hz * (i + 1) as f32 / rate as f32;
-            let decay = 1.0 - i as f32 / (len - 1) as f32;
-            level * phase.sin() * decay * decay
-        })
-        .collect()
+struct Voice {
+    tone: usize,
+    offset: usize,
 }
 
 /// Mono, linear f32 signal. Device adaptation and startup silence live outside.
@@ -29,18 +18,22 @@ pub struct Renderer {
     next: Option<Tick>,
     last: Option<Tick>,
     position: u64,
-    tones: [Vec<f32>; 3],
+    tones: [Vec<f32>; 2],
+    voices: Vec<Voice>,
 }
 
 impl Renderer {
     pub fn new(mut clock: Clock, sound: Sound) -> Self {
         let rate = clock.rate();
-        let tones = [
-            tone(rate, 1760.0, 0.24, sound),
-            tone(rate, 1320.0, 0.18, sound),
-            tone(rate, 880.0, 0.12, sound),
-        ];
+        let tones = match sound {
+            Sound::Click => crate::m13::tones(rate),
+            Sound::Impulse => [vec![0.24], vec![0.12]],
+        };
+        // At 600 BPM in 1/64, attacks are at least floor(rate / 160)
+        // frames apart. Reserve all overlapping voices before playback.
+        let capacity = tones[0].len().div_ceil((rate / 160) as usize);
         Self {
+            voices: Vec::with_capacity(capacity),
             next: clock.next(),
             last: None,
             clock,
@@ -62,7 +55,7 @@ impl Renderer {
         self.clock.total_frames() == Some(self.position)
     }
 
-    /// Cancel future attacks, allowing only the current tone to ring out.
+    /// Cancel future attacks, letting active tones ring out.
     /// The caller owns the short fade and stops requesting frames afterwards.
     pub fn release(&mut self) {
         self.next = None;
@@ -81,25 +74,48 @@ impl Renderer {
             if let Some(next) = self.next
                 && next.frame == self.position
             {
+                self.voices.push(Voice {
+                    tone: match next.accent {
+                        Accent::Bar | Accent::Group => 0,
+                        Accent::Beat => 1,
+                    },
+                    offset: 0,
+                });
                 self.last = Some(next);
                 self.next = self.clock.next();
             }
             let until = self.next.map_or(end, |t| t.frame.min(end));
-            if let Some(last) = self.last {
-                let tone = &self.tones[match last.accent {
-                    Accent::Bar => 0,
-                    Accent::Group => 1,
-                    Accent::Beat => 2,
-                }];
-                let offset = (self.position - last.frame) as usize;
-                if offset < tone.len() {
-                    let n = (tone.len() - offset).min((until - self.position) as usize);
-                    let dest = (self.position - start) as usize;
-                    output[dest..dest + n].copy_from_slice(&tone[offset..offset + n]);
+            let dest = &mut output[(self.position - start) as usize..(until - start) as usize];
+            self.voices.retain_mut(|voice| {
+                let tone = &self.tones[voice.tone];
+                let remaining = &tone[voice.offset..];
+                for (sample, tail) in dest.iter_mut().zip(remaining) {
+                    *sample += tail;
                 }
-            }
+                voice.offset += dest.len();
+                voice.offset < tone.len()
+            });
             self.position = until;
         }
-        (end - start) as usize
+
+        let n = (end - start) as usize;
+        // Keep the exact score length. Fade only a tail cut by the final
+        // boundary, never the transitions between sections or loop passes.
+        if let (Some(total), Some(last)) = (self.clock.total_frames(), self.last)
+            && total - last.frame < self.tones[0].len() as u64
+        {
+            let fade = u64::from(self.rate()) * 3 / 1000;
+            for (i, sample) in output[..n].iter_mut().rev().enumerate() {
+                let left = total - end + i as u64;
+                if left >= fade {
+                    break;
+                }
+                *sample *= left as f32 / fade as f32;
+            }
+        }
+        for sample in &mut output[..n] {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        n
     }
 }

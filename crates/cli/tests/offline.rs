@@ -61,8 +61,8 @@ fn wav_export_has_correct_length_clicks_and_no_overwrite() {
         };
         assert_ne!(block[0], 0);
         let peak = block.iter().map(|v| v.abs()).max().unwrap();
-        assert_eq!(peak > 5000, strong);
-        assert!(block[240..].iter().all(|&s| s == 0));
+        assert_eq!(peak, if strong { 9557 } else { 4750 });
+        assert!(block[6000..].iter().all(|&s| s == 0));
     }
     drop(wav);
     std::fs::remove_file(path).unwrap();

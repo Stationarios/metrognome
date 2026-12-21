@@ -143,11 +143,12 @@ fn click_is_invariant_under_chunking_and_splitting_sections() {
     let actual = all.render(&mut expected);
     assert!(all.finished());
     assert!(expected[actual..].iter().all(|x| *x == 0.0));
-    assert!(expected.iter().all(|x| x.abs() <= 0.24));
+    assert!(expected.iter().all(|x| x.abs() < 0.35));
     for i in 0..28usize {
         let f = (i * 44100 * 30 + 68) / 137;
         assert_ne!(expected[f], 0.0);
-        assert_eq!(expected[f + 219], 0.0);
+        assert!(expected[f + 240..f + 1000].iter().any(|v| v.abs() > 0.01));
+        assert_eq!(expected[f + 5513], 0.0);
         if i > 0 {
             assert_eq!(expected[f - 1], 0.0);
         }
@@ -169,22 +170,64 @@ fn forever_repeats_and_at_tempo_is_local() {
 }
 
 #[test]
-fn fastest_clicks_still_fit_and_leave_a_gap() {
+fn m13_uses_the_same_strong_hit_for_bars_and_groups() {
+    let strong = include_bytes!("../assets/m13-strong.pcm");
+    let weak = include_bytes!("../assets/m13-weak.pcm");
+    let mut renderer = Renderer::new(clock("7/8[2+2+3]", 48_000, 1), Sound::Click);
+    let mut beat = [0.0; 12_000];
+    for hit in [strong, weak, strong, weak, strong, weak, weak] {
+        assert_eq!(renderer.render(&mut beat), beat.len());
+        for (&sample, &pair) in beat.iter().zip(hit.as_chunks::<2>().0) {
+            assert_eq!((sample * 32767.0).round() as i16, i16::from_le_bytes(pair));
+        }
+        assert!(beat[6000..].iter().all(|&x| x == 0.0));
+    }
+}
+
+#[test]
+fn overlapping_hits_survive_sections_loops_and_release() {
+    let mut source = Renderer::new(clock("2/4", 48_000, 1), Sound::Click);
+    let mut hits = vec![0.0; 48_000];
+    source.render(&mut hits);
+    let mut renderer = Renderer::new(clock("2/64@600 + 1/64@600", 48_000, 4), Sound::Click);
+    let mut out = [0.0; 2700];
+    renderer.render(&mut out[..1200]);
+    renderer.release();
+    renderer.render(&mut out[1200..]);
+    // Each 64th lasts 300 frames. Release exactly on the next attack.
+    let mut expected = [0.0; 2700];
+    for (frame, hit) in [(0, 0), (300, 24_000), (600, 0), (900, 0)] {
+        for (sample, tail) in expected[frame..].iter_mut().zip(&hits[hit..]) {
+            *sample += tail;
+        }
+    }
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn fastest_clicks_mix_across_blocks_and_end_on_time() {
     for rate in [8_000, 16_000, 44_100, 48_000, 96_000, 384_000] {
         let c = clock("64/64@600[63+1]", rate, 1);
-        let mut buf = vec![f32::NAN; c.total_frames().unwrap() as usize];
+        let frames = (rate * 64 / 160) as usize;
+        let mut buf = vec![f32::NAN; frames + 32];
         let mut render = Renderer::new(c, Sound::Click);
-        render.render(&mut buf);
+        for block in buf.chunks_mut(37) {
+            render.render(block);
+        }
         for i in 0..64 {
             let first = (rate * i + 80) / 160;
             let end = (rate * (i + 1) + 80) / 160;
             let click = &buf[first as usize..end as usize];
-            assert_ne!(click[0], 0.0);
-            assert!(click.iter().all(|v| v.abs() <= 0.24));
-            assert_eq!(click.last(), Some(&0.0));
+            assert!(click.iter().any(|v| v.abs() > 0.01));
+            assert!(click.iter().all(|v| v.abs() < 1.0));
         }
+        assert!(buf[frames - 1..].iter().all(|&v| v == 0.0));
         assert!(render.finished());
         assert_eq!(render.last_tick().unwrap().accent, Accent::Group);
+        let mut whole = Renderer::new(clock("64/64@600[63+1]", rate, 1), Sound::Click);
+        let mut expected = vec![f32::NAN; buf.len()];
+        assert_eq!(whole.render(&mut expected), frames);
+        assert_eq!(buf, expected);
     }
 }
 

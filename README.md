@@ -46,6 +46,8 @@ WASAPI output reports `xruns N/A` because the backend does not count output unde
 
 Quote the whole pattern. Join sections with `+`. Each section takes the form `bars * numerator/denominator @tempo [groups]`. The bar count defaults to 1. Omitting tempo uses the global `--bpm` (default 120 quarter notes per minute). Without grouping, only the downbeat is accented. Group lengths must be positive integers that sum to the numerator.
 
+Playback and WAV export use the same built-in M13 click. Bar and group starts share one strong hit. All other beats use the weak hit. For example, `7/8[2+2+3]` accents beats 1, 3 and 5.
+
 - `--repeat N` plays N passes in total. Only `play` accepts `--loop` for continuous playback. The starting bar affects only the first pass.
 - M0 accepts integer tempos from 1 to 600, meter components from 1 to 64, up to 4096 sections and one million bars per pass. Offline rates range from 8000 to 384000 Hz. Playback uses the device format.
 - Desktop UI, training plans, rests and tempo ramps are outside this prototype. See [test coverage](docs/testing/m0-3-1.md) for hardware status.

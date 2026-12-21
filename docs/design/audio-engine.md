@@ -35,7 +35,15 @@ Submitted frames can lead audible playback. Measure that offset separately. A de
 
 ### Continuous playback
 
-Follow [ADR-001](../decisions/001-output-stream.md). Process boundaries within a buffer and keep a single stream across sections and passes. Add optional startup silence before musical time zero only. Default warm-up is 0 ms. Offline rendering starts on frame zero. The current 5 ms click fits the shortest supported 6.25 ms interval. Normal stops use a 3 ms fade. Interruptions should freeze immediately. Planned short rests should keep the stream open and emit silence, but training rests are not implemented.
+Follow [ADR-001](../decisions/001-output-stream.md). Process boundaries within a buffer and keep a single stream across sections and passes. Add optional startup silence before musical time zero only. Default warm-up is 0 ms. Offline rendering starts on frame zero. Normal stops use a 3 ms fade. Interruptions should freeze immediately. Planned short rests should keep the stream open and emit silence, but training rests are not implemented.
+
+### M13 click
+
+Playback and WAV export share the [M13 sample loader](../../crates/core/src/m13.rs). Bar and group starts use the same strong hit. All other beats use the weak hit. The clock keeps separate bar and group markers for display.
+
+The two [embedded samples](../../crates/core/assets) are original synthesized hits from the approved M13 audition. Each contains 6,000 mono signed 16-bit little-endian frames at 48 kHz, with no header or lead-in. Their absolute peak values are 9,557 and 4,750. Preserve their relative levels. At 48 kHz the WAV writer reproduces isolated hits sample for sample. At other rates the control thread resamples both hits once when constructing the renderer.
+
+Each hit lasts 125 ms. At the shortest supported interval (6.25 ms), up to 20 hits overlap before frame rounding. The renderer reserves space using the shortest whole-frame interval, mixes tails across sections and passes, and clamps the final mix to full scale. If a finite score cuts a hit short, fade the final 3 ms within the score duration.
 
 ### Routing
 
